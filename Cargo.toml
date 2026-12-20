@@ -1,0 +1,42 @@
+[package]
+name = "lightning-browser"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "An ultra-lightweight, privacy-first desktop web browser built with Rust, GTK3, and WebKit2GTK 4.1"
+license = "MIT"
+readme = "README.md"
+
+[features]
+default = []
+gui = ["dep:gtk", "dep:gdk", "dep:gio", "dep:glib", "dep:webkit2gtk"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml_edit = { version = "0.25", features = ["serde"] }
+urlencoding = "2"
+
+gtk = { version = "0.18", optional = true }
+gdk = { version = "0.18", optional = true }
+gio = { version = "0.18", optional = true }
+glib = { version = "0.18", optional = true }
+webkit2gtk = { version = "2", features = ["v2_40"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Local browser data & caches
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+/cache/
+/filters_cache/
+
+# Benchmark temporary outputs
+*.tmp
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
