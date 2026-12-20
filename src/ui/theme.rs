@@ -37,6 +37,16 @@ window {
 .lightning-tab-sleeping {
     opacity: 0.72;
 }
+.lightning-tab-add {
+    font-weight: 700;
+    font-size: 14px;
+    padding: 0 8px;
+    color: #1f2328;
+    border-radius: 4px;
+}
+.lightning-tab-add:hover {
+    background-color: #d0d7de;
+}
 .lightning-status {
     background-color: #eef1f4;
     border-top: 1px solid #d0d7de;
@@ -82,6 +92,16 @@ window {
 }
 .lightning-tab-sleeping {
     opacity: 0.68;
+}
+.lightning-tab-add {
+    font-weight: 700;
+    font-size: 14px;
+    padding: 0 8px;
+    color: #e6edf3;
+    border-radius: 4px;
+}
+.lightning-tab-add:hover {
+    background-color: #30363d;
 }
 .lightning-status {
     background-color: #1d2026;

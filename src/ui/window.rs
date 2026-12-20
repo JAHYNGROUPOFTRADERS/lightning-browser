@@ -257,6 +257,11 @@ impl BrowserWindow {
                 let cfg_cls = cfg_c.clone();
                 let redraw_inner_2 = redraw_slot.clone();
 
+                let tabs_new = tabs_c.clone();
+                let mount_new = mount_c.clone();
+                let cfg_new = cfg_c.clone();
+                let redraw_inner_3 = redraw_slot.clone();
+
                 refresh_tab_bar(
                     &tab_bar_c,
                     &tabs_c.borrow(),
@@ -272,6 +277,14 @@ impl BrowserWindow {
                         let _ = tabs_cls.borrow_mut().close_tab(id, &home);
                         mount_cls();
                         if let Some(f) = redraw_inner_2.borrow().as_ref() {
+                            f();
+                        }
+                    },
+                    move || {
+                        let home = cfg_new.borrow().home_url.clone();
+                        let _ = tabs_new.borrow_mut().open_tab(home, true);
+                        mount_new();
+                        if let Some(f) = redraw_inner_3.borrow().as_ref() {
                             f();
                         }
                     },

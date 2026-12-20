@@ -36,6 +36,35 @@ Modern browsers keep dozens of heavy renderer processes alive even on low-end la
 
 ---
 
+## Visual Showcase
+
+> Concept previews of LIGHTNING Browser's native GTK3 interface, privacy controls, theme system, and Ultra-Light sleeping-tab engine.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>Home / New Tab Page (with <code>+</code> Tab Button)</b><br/>
+      <img src="docs/images/home-page.jpg" alt="LIGHTNING Browser Home Page" width="100%"/>
+    </td>
+    <td width="50%" align="center">
+      <b>Settings &amp; Privacy Shields</b><br/>
+      <img src="docs/images/settings-page.jpg" alt="LIGHTNING Browser Settings & Privacy Shields" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>Light &amp; Dark Theme Comparison</b><br/>
+      <img src="docs/images/themes-preview.jpg" alt="LIGHTNING Browser Light and Dark Themes" width="100%"/>
+    </td>
+    <td width="50%" align="center">
+      <b>Ultra-Light Sleeping Tabs &amp; PSS Engine</b><br/>
+      <img src="docs/images/sleeping-tabs.jpg" alt="LIGHTNING Browser Sleeping Tabs Architecture" width="100%"/>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Architecture
 
 ```mermaid
