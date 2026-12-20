@@ -1,7 +1,7 @@
 //! Main browser window wiring GTK3 UI, single-live-WebView tab lifecycle,
-//! Brave-inspired Shields (HTTPS upgrade + param strip + WebKit content rules),
-//! Speedreader mode, Find-in-Page, Bookmarks, History, Zoom, PSS status bar,
-//! and Light/Dark/System themes.
+//! `⋮` three-dots menu (History, Bookmarks, Downloads, Cookies & Clear Data,
+//! Settings, Private Window, Print, Zoom, Fullscreen, About & PSS),
+//! Brave-inspired Shields, Speedreader, `about:home`, and power shortcuts.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,13 +10,21 @@ use gdk::keys::constants as keys;
 use gdk::ModifierType;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Entry, Label, Orientation,
-    ProgressBar,
+    Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Entry, Label,
+    Menu as GtkMenu, MenuItem, Orientation, ProgressBar, SeparatorMenuItem,
 };
-use webkit2gtk::{FindControllerExt, UserContentManager, WebViewExt};
+use webkit2gtk::{
+    DownloadExt, FindControllerExt, PrintOperation, PrintOperationExt, URIRequestExt,
+    UserContentManager, WebContext, WebContextExt, WebViewExt,
+};
 
+use crate::browser::downloads::unique_download_path;
 use crate::browser::engine::{
     build_web_context, create_webview, error_page_html, sync_content_filters, SharedWebView,
+};
+use crate::browser::home::render_home_html;
+use crate::browser::media::{
+    seek_relative_js, set_speed_js, toggle_mute_js, toggle_pip_js, toggle_play_pause_js,
 };
 use crate::browser::navigation::resolve_input;
 use crate::browser::tabs::TabManager;
@@ -31,6 +39,10 @@ use crate::storage::bookmarks::BookmarkStore;
 use crate::storage::history::HistoryStore;
 use crate::storage::sessions::{load_session, save_session};
 use crate::ui::address_bar::build_address_bar;
+use crate::ui::dialogs::{
+    show_about_memory_dialog, show_bookmarks_dialog, show_clear_data_dialog, show_downloads_dialog,
+    show_history_dialog, show_settings_dialog, DownloadItem,
+};
 use crate::ui::tab_bar::refresh_tab_bar;
 use crate::ui::theme::apply_theme;
 use crate::ui::toolbar::build_toolbar;
@@ -41,9 +53,22 @@ pub struct BrowserWindow;
 
 impl BrowserWindow {
     pub fn build_and_present(app: &Application, initial_config: Config) {
+        Self::build_window(app, initial_config, false);
+    }
+
+    pub fn build_private(app: &Application, initial_config: Config) {
+        Self::build_window(app, initial_config, true);
+    }
+
+    fn build_window(app: &Application, initial_config: Config, is_private: bool) {
+        let title = if is_private {
+            "LIGHTNING Browser (Private)"
+        } else {
+            "LIGHTNING Browser"
+        };
         let window = ApplicationWindow::builder()
             .application(app)
-            .title("LIGHTNING Browser")
+            .title(title)
             .default_width(1200)
             .default_height(700)
             .build();
@@ -51,7 +76,11 @@ impl BrowserWindow {
         let css_provider = CssProvider::new();
         apply_theme(initial_config.theme, &css_provider);
 
-        let web_context = build_web_context(initial_config.operating_mode);
+        let web_context = if is_private {
+            WebContext::new_ephemeral()
+        } else {
+            build_web_context(initial_config.operating_mode)
+        };
         let ucm = UserContentManager::new();
 
         let blocker = Rc::new(RefCell::new(PrivacyBlocker::new(
@@ -62,7 +91,9 @@ impl BrowserWindow {
         sync_content_filters(&ucm, &blocker.borrow());
 
         let shields = Rc::new(RefCell::new(ShieldsManager::new(
-            if initial_config.adblock_enabled {
+            if is_private {
+                ShieldMode::Aggressive
+            } else if initial_config.adblock_enabled {
                 ShieldMode::Standard
             } else {
                 ShieldMode::Off
@@ -76,19 +107,62 @@ impl BrowserWindow {
         let history_path = data_dir.join("history.toml");
         let bookmarks_path = data_dir.join("bookmarks.toml");
 
-        let history = Rc::new(RefCell::new(
-            HistoryStore::load(&history_path).unwrap_or_default(),
-        ));
+        let history = Rc::new(RefCell::new(if is_private {
+            HistoryStore::default()
+        } else {
+            HistoryStore::load(&history_path).unwrap_or_default()
+        }));
         let bookmarks = Rc::new(RefCell::new(
             BookmarkStore::load(&bookmarks_path).unwrap_or_default(),
         ));
+        let downloads: Rc<RefCell<Vec<DownloadItem>>> = Rc::new(RefCell::new(Vec::new()));
+        let closed_urls: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let is_fullscreen = Rc::new(RefCell::new(false));
+
+        // Wire real WebKit download handling with sanitized filenames.
+        {
+            let downloads_list = downloads.clone();
+            web_context.connect_download_started(move |_, dl| {
+                let dl_dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+                let _ = std::fs::create_dir_all(&dl_dir);
+                let raw_name = dl
+                    .request()
+                    .and_then(|r| r.uri())
+                    .map(|u| u.rsplit('/').next().unwrap_or("download").to_string())
+                    .unwrap_or_else(|| "download".to_string());
+                let target = unique_download_path(&dl_dir, &raw_name);
+                let fname = target
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "download".to_string());
+                dl.set_destination(&format!("file://{}", target.display()));
+                let idx = downloads_list.borrow().len();
+                downloads_list.borrow_mut().push(DownloadItem {
+                    filename: fname,
+                    path: target,
+                    status: "Downloading…".to_string(),
+                });
+                let dl_done = downloads_list.clone();
+                dl.connect_finished(move |_| {
+                    if let Some(item) = dl_done.borrow_mut().get_mut(idx) {
+                        item.status = "Complete".to_string();
+                    }
+                });
+                let dl_fail = downloads_list.clone();
+                dl.connect_failed(move |_, _| {
+                    if let Some(item) = dl_fail.borrow_mut().get_mut(idx) {
+                        item.status = "Failed".to_string();
+                    }
+                });
+            });
+        }
 
         let tabs = Rc::new(RefCell::new(TabManager::new(
             initial_config.operating_mode,
             initial_config.default_zoom,
         )));
 
-        if initial_config.restore_session {
+        if !is_private && initial_config.restore_session {
             if let Ok(snap) = load_session(&session_path) {
                 if !snap.tabs.is_empty() {
                     tabs.borrow_mut().restore_snapshot(snap);
@@ -96,8 +170,12 @@ impl BrowserWindow {
             }
         }
         if tabs.borrow().is_empty() {
-            tabs.borrow_mut()
-                .open_tab(initial_config.home_url.clone(), true);
+            let start = if is_private {
+                "about:home".to_string()
+            } else {
+                initial_config.home_url.clone()
+            };
+            tabs.borrow_mut().open_tab(start, true);
         }
 
         let config = Rc::new(RefCell::new(initial_config));
@@ -109,11 +187,13 @@ impl BrowserWindow {
 
         let address_bar = build_address_bar();
         let toolbar = build_toolbar(address_bar.clone());
+        if is_private {
+            toolbar.shield_btn.set_label("🛡 Aggressive");
+        }
 
         let progress = ProgressBar::new();
         progress.set_visible(false);
 
-        // Compact Find-in-Page bar (hidden until Ctrl+F).
         let find_bar = GtkBox::new(Orientation::Horizontal, 4);
         find_bar.style_context().add_class("lightning-toolbar");
         let find_entry = Entry::new();
@@ -133,7 +213,12 @@ impl BrowserWindow {
         web_container.set_vexpand(true);
         web_container.set_hexpand(true);
 
-        let status_label = Label::new(Some("Ultra-Light Mode • Shields On • Ready"));
+        let init_status = if is_private {
+            "Private Mode • Zero History / Cookies • Ready"
+        } else {
+            "Ultra-Light Mode • Shields On • Ready"
+        };
+        let status_label = Label::new(Some(init_status));
         status_label.set_halign(gtk::Align::Start);
         status_label.style_context().add_class("lightning-status");
 
@@ -154,7 +239,28 @@ impl BrowserWindow {
             bookmark_btn_ref.set_label(if saved { "★" } else { "☆" });
         });
 
-        // Helper closure to destroy old WebView and mount a fresh one for the active tab.
+        let load_url_into = {
+            let cfg = config.clone();
+            let bmarks = bookmarks.clone();
+            let shields = shields.clone();
+            Rc::new(move |wv: &webkit2gtk::WebView, url: &str| {
+                if url == "about:home" || url == "about:blank" {
+                    let c = cfg.borrow();
+                    let html = render_home_html(
+                        c.search_provider,
+                        c.operating_mode,
+                        &bmarks.borrow().items,
+                        c.theme == Theme::Dark,
+                    );
+                    wv.load_html(&html, Some("about:home"));
+                } else {
+                    let cleaned = shields.borrow().clean_url(url);
+                    wv.load_uri(&cleaned);
+                }
+            })
+        };
+
+        // Mount single live WebView for the active tab.
         let mount_active = {
             let web_container = web_container.clone();
             let webview_slot = webview_slot.clone();
@@ -167,6 +273,7 @@ impl BrowserWindow {
             let redraw_tabs = redraw_tabs.clone();
             let history = history.clone();
             let update_star = update_bookmark_star.clone();
+            let load_url_into = load_url_into.clone();
 
             Rc::new(move || {
                 for child in web_container.children() {
@@ -195,8 +302,10 @@ impl BrowserWindow {
                         let s = u.to_string();
                         addr_t.set_text(&s);
                         star_t(&s);
-                        let title = view.title().map(|t| t.to_string()).unwrap_or_default();
-                        hist_t.borrow_mut().record(s.clone(), title);
+                        if !is_private {
+                            let t = view.title().map(|t| t.to_string()).unwrap_or_default();
+                            hist_t.borrow_mut().record(s.clone(), t);
+                        }
                         if let Some(tab) = tabs_t.borrow_mut().get_mut(tab_id) {
                             tab.url = s;
                         }
@@ -234,57 +343,56 @@ impl BrowserWindow {
                     }
                 });
 
-                wv.load_uri(&url);
+                load_url_into(&wv, &url);
                 web_container.pack_start(&wv, true, true, 0);
                 wv.show();
                 *webview_slot.borrow_mut() = Some(wv);
             })
         };
 
-        // Tab bar redraw closure.
+        // Tab bar redraw helper with `+` button.
         {
             let redraw_slot = redraw_tabs.clone();
             let tabs_c = tabs.clone();
             let tab_bar_c = tab_bar.clone();
             let mount_c = mount_active.clone();
-            let cfg_c = config.clone();
+            let closed_c = closed_urls.clone();
             let drawer: Rc<dyn Fn()> = Rc::new(move || {
-                let redraw_inner = redraw_slot.clone();
-                let tabs_sel = tabs_c.clone();
-                let mount_sel = mount_c.clone();
-                let tabs_cls = tabs_c.clone();
-                let mount_cls = mount_c.clone();
-                let cfg_cls = cfg_c.clone();
-                let redraw_inner_2 = redraw_slot.clone();
-
-                let tabs_new = tabs_c.clone();
-                let mount_new = mount_c.clone();
-                let cfg_new = cfg_c.clone();
-                let redraw_inner_3 = redraw_slot.clone();
+                let r1 = redraw_slot.clone();
+                let r2 = redraw_slot.clone();
+                let r3 = redraw_slot.clone();
+                let t_sel = tabs_c.clone();
+                let m_sel = mount_c.clone();
+                let t_cls = tabs_c.clone();
+                let m_cls = mount_c.clone();
+                let closed_cls = closed_c.clone();
+                let t_new = tabs_c.clone();
+                let m_new = mount_c.clone();
 
                 refresh_tab_bar(
                     &tab_bar_c,
                     &tabs_c.borrow(),
                     move |id| {
-                        let _ = tabs_sel.borrow_mut().switch_to(id);
-                        mount_sel();
-                        if let Some(f) = redraw_inner.borrow().as_ref() {
+                        let _ = t_sel.borrow_mut().switch_to(id);
+                        m_sel();
+                        if let Some(f) = r1.borrow().as_ref() {
                             f();
                         }
                     },
                     move |id| {
-                        let home = cfg_cls.borrow().home_url.clone();
-                        let _ = tabs_cls.borrow_mut().close_tab(id, &home);
-                        mount_cls();
-                        if let Some(f) = redraw_inner_2.borrow().as_ref() {
+                        if let Some(u) = t_cls.borrow().get(id).map(|t| t.url.clone()) {
+                            closed_cls.borrow_mut().push(u);
+                        }
+                        let _ = t_cls.borrow_mut().close_tab(id, "about:home");
+                        m_cls();
+                        if let Some(f) = r2.borrow().as_ref() {
                             f();
                         }
                     },
                     move || {
-                        let home = cfg_new.borrow().home_url.clone();
-                        let _ = tabs_new.borrow_mut().open_tab(home, true);
-                        mount_new();
-                        if let Some(f) = redraw_inner_3.borrow().as_ref() {
+                        let _ = t_new.borrow_mut().open_tab("about:home".to_string(), true);
+                        m_new();
+                        if let Some(f) = r3.borrow().as_ref() {
                             f();
                         }
                     },
@@ -293,24 +401,23 @@ impl BrowserWindow {
             *redraw_tabs.borrow_mut() = Some(drawer);
         }
 
-        // Address bar navigation with Brave-inspired HTTPS upgrade + tracking param stripping.
+        // Address bar navigation.
         {
-            let webview_slot = webview_slot.clone();
-            let config = config.clone();
-            let shields = shields.clone();
+            let slot = webview_slot.clone();
+            let cfg = config.clone();
+            let load = load_url_into.clone();
             toolbar.address_bar.connect_activate(move |entry| {
                 let raw = entry.text().to_string();
-                let provider = config.borrow().search_provider;
+                let provider = cfg.borrow().search_provider;
                 if let Ok(resolved) = resolve_input(&raw, provider) {
-                    let cleaned = shields.borrow().clean_url(&resolved);
-                    if let Some(wv) = webview_slot.borrow().as_ref() {
-                        wv.load_uri(&cleaned);
+                    if let Some(wv) = slot.borrow().as_ref() {
+                        load(wv, &resolved);
                     }
                 }
             });
         }
 
-        // Back / Forward / Reload / Home.
+        // Navigation buttons.
         {
             let slot = webview_slot.clone();
             toolbar.back_btn.connect_clicked(move |_| {
@@ -331,15 +438,87 @@ impl BrowserWindow {
                 }
             });
             let slot = webview_slot.clone();
-            let cfg = config.clone();
+            let load = load_url_into.clone();
             toolbar.home_btn.connect_clicked(move |_| {
                 if let Some(wv) = slot.borrow().as_ref() {
-                    wv.load_uri(&cfg.borrow().home_url);
+                    load(wv, "about:home");
                 }
             });
         }
 
-        // Speedreader toggle button.
+        // 🎵 Music / Media Controls menu (YouTube, audio, PiP, speed, Keep-Awake).
+        {
+            let media_menu = GtkMenu::new();
+            let mm_play = MenuItem::with_label("⏯  Play / Pause");
+            let mm_back = MenuItem::with_label("⏪  Back 10s");
+            let mm_fwd = MenuItem::with_label("⏩  Forward 10s");
+            let mm_mute = MenuItem::with_label("🔇  Mute / Unmute");
+            let mm_pip = MenuItem::with_label("🗗  Picture-in-Picture");
+            let mm_s1 = MenuItem::with_label("Speed: 1.0× (Normal)");
+            let mm_s125 = MenuItem::with_label("Speed: 1.25×");
+            let mm_s15 = MenuItem::with_label("Speed: 1.5×");
+            let mm_s2 = MenuItem::with_label("Speed: 2.0×");
+            let mm_awake = MenuItem::with_label("📌  Keep Current Tab Awake (for music)");
+
+            media_menu.append(&mm_play);
+            media_menu.append(&mm_back);
+            media_menu.append(&mm_fwd);
+            media_menu.append(&mm_mute);
+            media_menu.append(&mm_pip);
+            media_menu.append(&SeparatorMenuItem::new());
+            media_menu.append(&mm_s1);
+            media_menu.append(&mm_s125);
+            media_menu.append(&mm_s15);
+            media_menu.append(&mm_s2);
+            media_menu.append(&SeparatorMenuItem::new());
+            media_menu.append(&mm_awake);
+            media_menu.show_all();
+            toolbar.media_btn.set_popup(Some(&media_menu));
+
+            let run_js = {
+                let slot = webview_slot.clone();
+                Rc::new(move |js: &str| {
+                    if let Some(wv) = slot.borrow().as_ref() {
+                        wv.evaluate_javascript(js, None, None, None::<&gio::Cancellable>, |_| {});
+                    }
+                })
+            };
+
+            let r = run_js.clone();
+            mm_play.connect_activate(move |_| r(toggle_play_pause_js()));
+            let r = run_js.clone();
+            mm_back.connect_activate(move |_| r(&seek_relative_js(-10)));
+            let r = run_js.clone();
+            mm_fwd.connect_activate(move |_| r(&seek_relative_js(10)));
+            let r = run_js.clone();
+            mm_mute.connect_activate(move |_| r(toggle_mute_js()));
+            let r = run_js.clone();
+            mm_pip.connect_activate(move |_| r(toggle_pip_js()));
+            let r = run_js.clone();
+            mm_s1.connect_activate(move |_| r(&set_speed_js(1.0)));
+            let r = run_js.clone();
+            mm_s125.connect_activate(move |_| r(&set_speed_js(1.25)));
+            let r = run_js.clone();
+            mm_s15.connect_activate(move |_| r(&set_speed_js(1.5)));
+            let r = run_js.clone();
+            mm_s2.connect_activate(move |_| r(&set_speed_js(2.0)));
+
+            let tabs_aw = tabs.clone();
+            let status_aw = status_label.clone();
+            mm_awake.connect_activate(move |_| {
+                if let Some(id) = tabs_aw.borrow().active_id() {
+                    if let Ok(awake) = tabs_aw.borrow_mut().toggle_keep_awake(id) {
+                        status_aw.set_text(if awake {
+                            "Tab pinned awake — music won't auto-sleep"
+                        } else {
+                            "Auto-sleep re-enabled for current tab"
+                        });
+                    }
+                }
+            });
+        }
+
+        // Speedreader toggle.
         {
             let slot = webview_slot.clone();
             let cfg = config.clone();
@@ -352,7 +531,7 @@ impl BrowserWindow {
             });
         }
 
-        // Bookmark toggle button.
+        // Bookmark toggle.
         let toggle_bookmark = {
             let slot = webview_slot.clone();
             let bmarks = bookmarks.clone();
@@ -362,6 +541,9 @@ impl BrowserWindow {
                 if let Some(wv) = slot.borrow().as_ref() {
                     if let Some(uri) = wv.uri() {
                         let url = uri.to_string();
+                        if url.starts_with("about:") {
+                            return;
+                        }
                         let title = wv.title().map(|t| t.to_string()).unwrap_or_default();
                         bmarks.borrow_mut().toggle(url.clone(), title);
                         let _ = bmarks.borrow().save(&bpath);
@@ -375,7 +557,7 @@ impl BrowserWindow {
             toolbar.bookmark_btn.connect_clicked(move |_| tb());
         }
 
-        // Brave-inspired Shields toggle.
+        // Shields cycle button.
         {
             let blocker = blocker.clone();
             let shields = shields.clone();
@@ -406,7 +588,7 @@ impl BrowserWindow {
             });
         }
 
-        // Theme cycle button (System -> Light -> Dark).
+        // Theme cycle button.
         {
             let cfg = config.clone();
             let provider = css_provider.clone();
@@ -418,19 +600,200 @@ impl BrowserWindow {
             });
         }
 
-        // New tab button.
+        // Build reusable dialog openers.
+        let open_url_active = {
+            let slot = webview_slot.clone();
+            let load = load_url_into.clone();
+            Rc::new(move |url: String| {
+                if let Some(wv) = slot.borrow().as_ref() {
+                    load(wv, &url);
+                }
+            })
+        };
+
+        // ⋮ Three-Dots Main Menu.
+        let menu = GtkMenu::new();
+        let m_new_tab = MenuItem::with_label("New Tab   (Ctrl+T)");
+        let m_private = MenuItem::with_label("New Private Window   (Ctrl+Shift+N)");
+        let m_history = MenuItem::with_label("History   (Ctrl+H)");
+        let m_bookmarks = MenuItem::with_label("Bookmarks   (Ctrl+Shift+B)");
+        let m_downloads = MenuItem::with_label("Downloads   (Ctrl+J)");
+        let m_clear = MenuItem::with_label("Cookies & Clear Data…   (Ctrl+Shift+Del)");
+        let m_zoom_in = MenuItem::with_label("Zoom In   (Ctrl++)");
+        let m_zoom_reset = MenuItem::with_label("Zoom Reset 100%   (Ctrl+0)");
+        let m_zoom_out = MenuItem::with_label("Zoom Out   (Ctrl+-)");
+        let m_fullscreen = MenuItem::with_label("Fullscreen   (F11)");
+        let m_find = MenuItem::with_label("Find in Page   (Ctrl+F)");
+        let m_print = MenuItem::with_label("Print / Save as PDF   (Ctrl+P)");
+        let m_settings = MenuItem::with_label("Settings…");
+        let m_about = MenuItem::with_label("About & Memory (PSS)");
+
+        menu.append(&m_new_tab);
+        menu.append(&m_private);
+        menu.append(&SeparatorMenuItem::new());
+        menu.append(&m_history);
+        menu.append(&m_bookmarks);
+        menu.append(&m_downloads);
+        menu.append(&m_clear);
+        menu.append(&SeparatorMenuItem::new());
+        menu.append(&m_zoom_in);
+        menu.append(&m_zoom_reset);
+        menu.append(&m_zoom_out);
+        menu.append(&m_fullscreen);
+        menu.append(&m_find);
+        menu.append(&m_print);
+        menu.append(&SeparatorMenuItem::new());
+        menu.append(&m_settings);
+        menu.append(&m_about);
+        menu.show_all();
+        toolbar.menu_btn.set_popup(Some(&menu));
+
         {
-            let tabs_n = tabs.clone();
-            let cfg_n = config.clone();
-            let mount_n = mount_active.clone();
-            let redraw_n = redraw_tabs.clone();
-            toolbar.new_tab_btn.connect_clicked(move |_| {
-                let url = cfg_n.borrow().home_url.clone();
-                let _ = tabs_n.borrow_mut().open_tab(url, true);
-                mount_n();
-                if let Some(f) = redraw_n.borrow().as_ref() {
+            let t = tabs.clone();
+            let m = mount_active.clone();
+            let r = redraw_tabs.clone();
+            m_new_tab.connect_activate(move |_| {
+                let _ = t.borrow_mut().open_tab("about:home".to_string(), true);
+                m();
+                if let Some(f) = r.borrow().as_ref() {
                     f();
                 }
+            });
+        }
+        {
+            let app_ref = app.clone();
+            let cfg_ref = config.clone();
+            m_private.connect_activate(move |_| {
+                Self::build_private(&app_ref, cfg_ref.borrow().clone());
+            });
+        }
+        {
+            let win = window.clone();
+            let h = history.clone();
+            let hp = history_path.clone();
+            let open = open_url_active.clone();
+            m_history.connect_activate(move |_| {
+                let o = open.clone();
+                show_history_dialog(&win, h.clone(), hp.clone(), move |u| o(u));
+            });
+        }
+        {
+            let win = window.clone();
+            let b = bookmarks.clone();
+            let bp = bookmarks_path.clone();
+            let open = open_url_active.clone();
+            m_bookmarks.connect_activate(move |_| {
+                let o = open.clone();
+                show_bookmarks_dialog(&win, b.clone(), bp.clone(), move |u| o(u));
+            });
+        }
+        {
+            let win = window.clone();
+            let d = downloads.clone();
+            m_downloads.connect_activate(move |_| {
+                show_downloads_dialog(&win, d.clone());
+            });
+        }
+        {
+            let win = window.clone();
+            let ctx = web_context.clone();
+            let h = history.clone();
+            let hp = history_path.clone();
+            m_clear.connect_activate(move |_| {
+                show_clear_data_dialog(&win, &ctx, h.clone(), hp.clone());
+            });
+        }
+        {
+            let slot = webview_slot.clone();
+            m_zoom_in.connect_activate(move |_| {
+                if let Some(wv) = slot.borrow().as_ref() {
+                    wv.set_zoom_level((wv.zoom_level() + 0.1).clamp(0.5, 3.0));
+                }
+            });
+            let slot = webview_slot.clone();
+            m_zoom_reset.connect_activate(move |_| {
+                if let Some(wv) = slot.borrow().as_ref() {
+                    wv.set_zoom_level(1.0);
+                }
+            });
+            let slot = webview_slot.clone();
+            m_zoom_out.connect_activate(move |_| {
+                if let Some(wv) = slot.borrow().as_ref() {
+                    wv.set_zoom_level((wv.zoom_level() - 0.1).clamp(0.5, 3.0));
+                }
+            });
+        }
+        {
+            let win = window.clone();
+            let fs = is_fullscreen.clone();
+            m_fullscreen.connect_activate(move |_| {
+                let next = !*fs.borrow();
+                *fs.borrow_mut() = next;
+                if next {
+                    win.fullscreen();
+                } else {
+                    win.unfullscreen();
+                }
+            });
+        }
+        {
+            let fb = find_bar.clone();
+            let fe = find_entry.clone();
+            m_find.connect_activate(move |_| {
+                fb.set_visible(true);
+                fb.show_all();
+                fe.grab_focus();
+            });
+        }
+        {
+            let slot = webview_slot.clone();
+            let win = window.clone();
+            m_print.connect_activate(move |_| {
+                if let Some(wv) = slot.borrow().as_ref() {
+                    let op = PrintOperation::new(wv);
+                    op.run_dialog(Some(&win));
+                }
+            });
+        }
+        {
+            let win = window.clone();
+            let cfg = config.clone();
+            let provider = css_provider.clone();
+            let blocker = blocker.clone();
+            let shields = shields.clone();
+            let ucm = ucm.clone();
+            let tabs = tabs.clone();
+            let btn = toolbar.shield_btn.clone();
+            m_settings.connect_activate(move |_| {
+                show_settings_dialog(&win, cfg.clone(), |updated| {
+                    apply_theme(updated.theme, &provider);
+                    blocker.borrow_mut().set_enabled(updated.adblock_enabled);
+                    shields.borrow_mut().global_https_upgrade = updated.https_upgrade;
+                    shields.borrow_mut().global_strip_params = updated.strip_tracking_params;
+                    sync_content_filters(&ucm, &blocker.borrow());
+                    tabs.borrow_mut().set_mode(updated.operating_mode);
+                    btn.set_label(if updated.adblock_enabled {
+                        "🛡 Standard"
+                    } else {
+                        "🛡 Off"
+                    });
+                });
+            });
+        }
+        {
+            let win = window.clone();
+            let tabs = tabs.clone();
+            let blocker = blocker.clone();
+            let cfg = config.clone();
+            m_about.connect_activate(move |_| {
+                let t = tabs.borrow();
+                show_about_memory_dialog(
+                    &win,
+                    t.len(),
+                    t.live_count(),
+                    blocker.borrow().rule_count(),
+                    cfg.borrow().operating_mode.display_name(),
+                );
             });
         }
 
@@ -477,8 +840,10 @@ impl BrowserWindow {
             });
         }
 
-        // Keyboard shortcuts: Ctrl+T, Ctrl+W, Ctrl+L, Ctrl+R, Ctrl+D, Ctrl+F, Ctrl+±/0, Escape.
+        // Power keyboard shortcuts.
         {
+            let app_k = app.clone();
+            let win_k = window.clone();
             let tabs_k = tabs.clone();
             let cfg_k = config.clone();
             let mount_k = mount_active.clone();
@@ -488,8 +853,38 @@ impl BrowserWindow {
             let fb_k = find_bar.clone();
             let fe_k = find_entry.clone();
             let tb_k = toggle_bookmark.clone();
+            let closed_k = closed_urls.clone();
+            let hist_k = history.clone();
+            let hpath_k = history_path.clone();
+            let bmark_k = bookmarks.clone();
+            let bpath_k = bookmarks_path.clone();
+            let dl_k = downloads.clone();
+            let open_k = open_url_active.clone();
+            let ctx_k = web_context.clone();
+            let fs_k = is_fullscreen.clone();
+
             window.connect_key_press_event(move |_, ev| {
                 let key = ev.keyval();
+                let state = ev.state();
+                let ctrl = state.contains(ModifierType::CONTROL_MASK);
+                let shift = state.contains(ModifierType::SHIFT_MASK);
+
+                if key == keys::F5 {
+                    if let Some(wv) = slot_k.borrow().as_ref() {
+                        wv.reload();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if key == keys::F11 {
+                    let next = !*fs_k.borrow();
+                    *fs_k.borrow_mut() = next;
+                    if next {
+                        win_k.fullscreen();
+                    } else {
+                        win_k.unfullscreen();
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if key == keys::Escape && fb_k.is_visible() {
                     fb_k.set_visible(false);
                     if let Some(wv) = slot_k.borrow().as_ref() {
@@ -499,9 +894,44 @@ impl BrowserWindow {
                     }
                     return glib::Propagation::Stop;
                 }
-                if !ev.state().contains(ModifierType::CONTROL_MASK) {
+                if !ctrl {
                     return glib::Propagation::Proceed;
                 }
+
+                if shift {
+                    match key {
+                        keys::N | keys::n => {
+                            Self::build_private(&app_k, cfg_k.borrow().clone());
+                            return glib::Propagation::Stop;
+                        }
+                        keys::T | keys::t => {
+                            if let Some(url) = closed_k.borrow_mut().pop() {
+                                let _ = tabs_k.borrow_mut().open_tab(url, true);
+                                mount_k();
+                                if let Some(f) = redraw_k.borrow().as_ref() {
+                                    f();
+                                }
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        keys::B | keys::b => {
+                            let o = open_k.clone();
+                            show_bookmarks_dialog(
+                                &win_k,
+                                bmark_k.clone(),
+                                bpath_k.clone(),
+                                move |u| o(u),
+                            );
+                            return glib::Propagation::Stop;
+                        }
+                        keys::Delete => {
+                            show_clear_data_dialog(&win_k, &ctx_k, hist_k.clone(), hpath_k.clone());
+                            return glib::Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                }
+
                 match key {
                     keys::l | keys::L => {
                         addr_k.grab_focus();
@@ -509,8 +939,7 @@ impl BrowserWindow {
                         glib::Propagation::Stop
                     }
                     keys::t | keys::T => {
-                        let url = cfg_k.borrow().home_url.clone();
-                        let _ = tabs_k.borrow_mut().open_tab(url, true);
+                        let _ = tabs_k.borrow_mut().open_tab("about:home".to_string(), true);
                         mount_k();
                         if let Some(f) = redraw_k.borrow().as_ref() {
                             f();
@@ -519,8 +948,33 @@ impl BrowserWindow {
                     }
                     keys::w | keys::W => {
                         if let Some(id) = tabs_k.borrow().active_id() {
-                            let home = cfg_k.borrow().home_url.clone();
-                            let _ = tabs_k.borrow_mut().close_tab(id, &home);
+                            if let Some(u) = tabs_k.borrow().get(id).map(|t| t.url.clone()) {
+                                closed_k.borrow_mut().push(u);
+                            }
+                            let _ = tabs_k.borrow_mut().close_tab(id, "about:home");
+                            mount_k();
+                            if let Some(f) = redraw_k.borrow().as_ref() {
+                                f();
+                            }
+                        }
+                        glib::Propagation::Stop
+                    }
+                    keys::Tab => {
+                        let next_id = {
+                            let guard = tabs_k.borrow();
+                            let list = guard.tabs();
+                            if list.len() > 1 {
+                                let cur = guard
+                                    .active_id()
+                                    .and_then(|aid| list.iter().position(|t| t.id == aid))
+                                    .unwrap_or(0);
+                                Some(list[(cur + 1) % list.len()].id)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(id) = next_id {
+                            let _ = tabs_k.borrow_mut().switch_to(id);
                             mount_k();
                             if let Some(f) = redraw_k.borrow().as_ref() {
                                 f();
@@ -531,6 +985,22 @@ impl BrowserWindow {
                     keys::r | keys::R => {
                         if let Some(wv) = slot_k.borrow().as_ref() {
                             wv.reload();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    keys::h | keys::H => {
+                        let o = open_k.clone();
+                        show_history_dialog(&win_k, hist_k.clone(), hpath_k.clone(), move |u| o(u));
+                        glib::Propagation::Stop
+                    }
+                    keys::j | keys::J => {
+                        show_downloads_dialog(&win_k, dl_k.clone());
+                        glib::Propagation::Stop
+                    }
+                    keys::p | keys::P => {
+                        if let Some(wv) = slot_k.borrow().as_ref() {
+                            let op = PrintOperation::new(wv);
+                            op.run_dialog(Some(&win_k));
                         }
                         glib::Propagation::Stop
                     }
@@ -546,15 +1016,13 @@ impl BrowserWindow {
                     }
                     keys::plus | keys::equal => {
                         if let Some(wv) = slot_k.borrow().as_ref() {
-                            let z = (wv.zoom_level() + 0.1).clamp(0.5, 3.0);
-                            wv.set_zoom_level(z);
+                            wv.set_zoom_level((wv.zoom_level() + 0.1).clamp(0.5, 3.0));
                         }
                         glib::Propagation::Stop
                     }
                     keys::minus => {
                         if let Some(wv) = slot_k.borrow().as_ref() {
-                            let z = (wv.zoom_level() - 0.1).clamp(0.5, 3.0);
-                            wv.set_zoom_level(z);
+                            wv.set_zoom_level((wv.zoom_level() - 0.1).clamp(0.5, 3.0));
                         }
                         glib::Propagation::Stop
                     }
@@ -569,8 +1037,8 @@ impl BrowserWindow {
             });
         }
 
-        // Save session and history cleanly on window close.
-        {
+        // Save session and history cleanly on window close (non-private only).
+        if !is_private {
             let tabs_s = tabs.clone();
             let hist_s = history.clone();
             let hpath_s = history_path.clone();
@@ -581,7 +1049,7 @@ impl BrowserWindow {
             });
         }
 
-        // Low-frequency memory monitor + automatic idle sleeping-tab sweep (20s).
+        // Low-frequency memory monitor + auto-sleep sweep (20s).
         {
             let status = status_label.clone();
             let tabs_m = tabs.clone();
@@ -589,11 +1057,11 @@ impl BrowserWindow {
             let redraw_m = redraw_tabs.clone();
             glib::timeout_add_seconds_local(MONITOR_INTERVAL_SECS, move || {
                 let slept = {
-                    let cfg_ref = cfg_m.borrow();
+                    let c = cfg_m.borrow();
                     sweep_idle_tabs(
                         &mut tabs_m.borrow_mut(),
-                        cfg_ref.operating_mode,
-                        cfg_ref.auto_sleep_enabled,
+                        c.operating_mode,
+                        c.auto_sleep_enabled,
                     )
                 };
                 if !slept.is_empty() {
@@ -603,9 +1071,13 @@ impl BrowserWindow {
                 }
                 let mem = sample_self_tree();
                 let t = tabs_m.borrow();
+                let mode_tag = if is_private {
+                    "Private".to_string()
+                } else {
+                    cfg_m.borrow().operating_mode.display_name().to_string()
+                };
                 status.set_text(&format!(
-                    "{} Mode • Tabs: {} ({} live) • PSS: {:.1} MiB ({} procs) • Theme: {}",
-                    cfg_m.borrow().operating_mode.display_name(),
+                    "{mode_tag} Mode • Tabs: {} ({} live) • PSS: {:.1} MiB ({} procs) • Theme: {}",
                     t.len(),
                     t.live_count(),
                     mem.total_pss_mib(),

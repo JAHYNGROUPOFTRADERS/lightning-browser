@@ -36,9 +36,9 @@ Modern browsers keep dozens of heavy renderer processes alive even on low-end la
 
 ---
 
-## Visual Showcase
+## Visual Showcase (12 Previews)
 
-> Concept previews of LIGHTNING Browser's native GTK3 interface, privacy controls, theme system, and Ultra-Light sleeping-tab engine.
+> Concept previews of LIGHTNING Browser's native GTK3 interface, `⋮` main menu, History, Bookmarks, Downloads, Cookies & Clear Data, Music/Media Controls, Private Window, Speedreader, Themes, Settings, and Ultra-Light sleeping-tab engine.
 
 <table>
   <tr>
@@ -47,18 +47,54 @@ Modern browsers keep dozens of heavy renderer processes alive even on low-end la
       <img src="docs/images/home-page.jpg" alt="LIGHTNING Browser Home Page" width="100%"/>
     </td>
     <td width="50%" align="center">
-      <b>Settings &amp; Privacy Shields</b><br/>
-      <img src="docs/images/settings-page.jpg" alt="LIGHTNING Browser Settings & Privacy Shields" width="100%"/>
+      <b>Three-Dots (<code>⋮</code>) Main Menu</b><br/>
+      <img src="docs/images/menu-popover.jpg" alt="LIGHTNING Browser Three-Dots Menu" width="100%"/>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
+      <b>Music / Media Controls (<code>🎵</code> — YouTube, PiP, Speed)</b><br/>
+      <img src="docs/images/media-controls.jpg" alt="LIGHTNING Browser Music and Media Controls" width="100%"/>
+    </td>
+    <td width="50%" align="center">
+      <b>History &amp; Bookmarks Manager</b><br/>
+      <img src="docs/images/history-bookmarks.jpg" alt="LIGHTNING Browser History and Bookmarks" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>Downloads Manager</b><br/>
+      <img src="docs/images/downloads-manager.jpg" alt="LIGHTNING Browser Downloads Manager" width="100%"/>
+    </td>
+    <td width="50%" align="center">
+      <b>Cookies &amp; Clear Browsing Data</b><br/>
+      <img src="docs/images/cookies-clear-data.jpg" alt="LIGHTNING Browser Cookies and Clear Data" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>Settings &amp; Privacy Shields</b><br/>
+      <img src="docs/images/settings-page.jpg" alt="LIGHTNING Browser Settings & Privacy Shields" width="100%"/>
+    </td>
+    <td width="50%" align="center">
+      <b>Private / Incognito Window</b><br/>
+      <img src="docs/images/private-mode.jpg" alt="LIGHTNING Browser Private Window" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>Speedreader Mode</b><br/>
+      <img src="docs/images/speedreader-mode.jpg" alt="LIGHTNING Browser Speedreader Mode" width="100%"/>
+    </td>
+    <td width="50%" align="center">
       <b>Light &amp; Dark Theme Comparison</b><br/>
       <img src="docs/images/themes-preview.jpg" alt="LIGHTNING Browser Light and Dark Themes" width="100%"/>
     </td>
-    <td width="50%" align="center">
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
       <b>Ultra-Light Sleeping Tabs &amp; PSS Engine</b><br/>
-      <img src="docs/images/sleeping-tabs.jpg" alt="LIGHTNING Browser Sleeping Tabs Architecture" width="100%"/>
+      <img src="docs/images/sleeping-tabs.jpg" alt="LIGHTNING Browser Sleeping Tabs Architecture" width="75%"/>
     </td>
   </tr>
 </table>
@@ -117,11 +153,20 @@ Installs the binary to `~/.local/bin/`, SVG icon to `~/.local/share/icons/`, and
 | Shortcut | Action |
 |---|---|
 | `Ctrl+L` | Focus address & search bar |
-| `Ctrl+T` | Open new tab |
+| `Ctrl+T` | Open new tab (`about:home`) |
+| `Ctrl+Shift+T` | Reopen recently closed tab |
 | `Ctrl+W` | Close active tab |
-| `Ctrl+R` | Reload active tab |
+| `Ctrl+Tab` | Switch to next tab |
+| `Ctrl+R` / `F5` | Reload active tab |
 | `Ctrl+D` | Toggle bookmark |
+| `Ctrl+H` | Open History manager |
+| `Ctrl+Shift+B` | Open Bookmarks manager |
+| `Ctrl+J` | Open Downloads manager |
+| `Ctrl+Shift+Del` | Cookies & Clear Browsing Data |
+| `Ctrl+Shift+N` | Open Private / Incognito window |
 | `Ctrl+F` | Find in page (`Esc` to close) |
+| `Ctrl+P` | Print / Save page as PDF |
+| `F11` | Toggle Fullscreen |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 
 ---
