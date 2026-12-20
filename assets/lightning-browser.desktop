@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LIGHTNING Browser
+GenericName=Web Browser
+Comment=Less RAM. Less Noise. More Web. Ultra-lightweight privacy-first Rust browser.
+Exec=/home/killusingh/.local/bin/lightning-browser %U
+TryExec=/home/killusingh/.local/bin/lightning-browser
+Icon=lightning-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+StartupWMClass=lightning-browser
+Keywords=browser;web;internet;lightning;lightweight;privacy;
